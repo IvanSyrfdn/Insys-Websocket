@@ -331,11 +331,30 @@ async def ws_handler(ws: WebSocketServerProtocol) -> None:
             elif action == "get_history":
                 stub  = siem_pb2_grpc.SIEMServiceStub(grpc_channel)
                 limit = min(msg.get("limit", 50), 200)
+                
+                # Tarik lebih banyak data riwayat dari gRPC server (misal 200)
+                # karena sebagian datanya nanti akan dibuang oleh filter tipe di bawah.
                 resp  = await stub.QueryLogs(siem_pb2.QueryRequest(
-                    limit=limit,
+                    limit=200, 
                     min_severity=msg.get("min_severity", 0),
                 ))
-                events = [event_to_dict(e) for e in resp.events]
+                
+                req_types = set(msg.get("types", []))
+                events = []
+                
+                for e in resp.events:
+                    e_dict = event_to_dict(e)
+                    
+                    # Jika tipe event tidak ada di daftar checkbox yang aktif, skip/buang
+                    if req_types and e_dict["event_type"] not in req_types:
+                        continue
+                        
+                    events.append(e_dict)
+                    
+                    # Berhenti memproses jika jumlah yang lolos filter sudah mencapai 50
+                    if len(events) >= limit:
+                        break
+
                 await ws.send(json.dumps({
                     "type":   "history",
                     "events": events,

@@ -7,6 +7,7 @@ Menjalankan dua service: LogCollector (dari agent) dan SIEMService (dari backend
 import asyncio
 import logging
 import uuid
+import random  # Ditambahkan untuk simulasi agen
 from datetime import datetime, timezone
 from collections import defaultdict, deque
 from typing import AsyncIterator
@@ -130,6 +131,38 @@ class EventStore:
 # Singleton store (shared antara kedua servicer)
 store = EventStore()
 
+# Deklarasi CommandStore agar bisa dipakai LogCollectorServicer untuk cek threshold
+class CommandStore:
+    """Simpan state commands: blocked IPs, isolated hosts, acked alerts, threshold."""
+
+    def __init__(self):
+        self.blocked_ips:    dict[str, dict] = {}   # ip → {reason, duration, issued_by, ts}
+        self.isolated_hosts: dict[str, dict] = {}   # hostname → {reason, issued_by, ts}
+        self.acked_alerts:   dict[str, dict] = {}   # alert_id → {ack_by, note, ts}
+        self.threshold: int = siem_pb2.SEVERITY_INFO
+        # Broadcast queue untuk command results (dipakai WS server)
+        self._cmd_subscribers: list[asyncio.Queue] = []
+
+    def subscribe_commands(self) -> asyncio.Queue:
+        q: asyncio.Queue = asyncio.Queue(maxsize=100)
+        self._cmd_subscribers.append(q)
+        return q
+
+    def unsubscribe_commands(self, q: asyncio.Queue) -> None:
+        try:
+            self._cmd_subscribers.remove(q)
+        except ValueError:
+            pass
+
+    def _broadcast_cmd(self, payload: dict) -> None:
+        for q in self._cmd_subscribers:
+            try:
+                q.put_nowait(payload)
+            except asyncio.QueueFull:
+                pass
+
+cmd_store = CommandStore()
+
 
 # ─────────────────────────────────────────────
 #  LogCollector Servicer (untuk Agent)
@@ -145,6 +178,13 @@ class LogCollectorServicer(siem_pb2_grpc.LogCollectorServicer):
     ) -> siem_pb2.CollectResponse:
         """Unary RPC: satu event, satu respons."""
         try:
+            # Pengecekan Threshold untuk Mode Unary
+            if request.severity < cmd_store.threshold:
+                return siem_pb2.CollectResponse(
+                    accepted=False, 
+                    message="DROPPED: Below Threshold"
+                )
+
             # Assign event_id jika kosong
             if not request.event_id:
                 request = siem_pb2.LogEvent(
@@ -174,14 +214,25 @@ class LogCollectorServicer(siem_pb2_grpc.LogCollectorServicer):
     ) -> siem_pb2.CollectResponse:
         """Client-side streaming: agent kirim banyak events, satu respons."""
         count = 0
+        dropped = 0
         try:
             async for event in request_iterator:
+                # Pengecekan Threshold untuk Mode Stream
+                if event.severity < cmd_store.threshold:
+                    dropped += 1
+                    continue
+                
                 store.add_event(event)
                 count += 1
-            logger.info("StreamEvents selesai: %d events diterima", count)
+                
+            msg = f"Diterima {count} events"
+            if dropped > 0:
+                msg += f" ({dropped} dibuang karena threshold)"
+                
+            logger.info("StreamEvents selesai: %s", msg)
             return siem_pb2.CollectResponse(
                 accepted=True,
-                message=f"Diterima {count} events"
+                message=msg
             )
         except Exception as exc:
             logger.error("StreamEvents error: %s", exc)
@@ -194,7 +245,21 @@ class LogCollectorServicer(siem_pb2_grpc.LogCollectorServicer):
     ) -> AsyncIterator[siem_pb2.CollectResponse]:
         """Bidirectional streaming: agent kirim, server langsung balas per event."""
         async for event in request_iterator:
+            # Pengecekan Threshold untuk Mode Bidirectional
+            if event.severity < cmd_store.threshold:
+                yield siem_pb2.CollectResponse(
+                    accepted=False,
+                    message=f"DROPPED:{event.event_id} (Dibawah Threshold)"
+                )
+                continue
+
             store.add_event(event)
+            logger.info(
+                "[BIDI] Event [%s] dari %s: %s",
+                siem_pb2.Severity.Name(event.severity),
+                event.source_host,
+                event.message[:60],
+            )
             yield siem_pb2.CollectResponse(
                 accepted=True,
                 message=f"OK:{event.event_id}"
@@ -284,8 +349,6 @@ class SIEMServicer(siem_pb2_grpc.SIEMServiceServicer):
         raw = store.get_stats()
 
         # Map severity counts
-        sev_name = siem_pb2.Severity.Name  # shortcut
-
         def sev_count(sev_enum: int) -> int:
             return raw.get(f"severity_{sev_enum}", 0)
 
@@ -313,43 +376,6 @@ class SIEMServicer(siem_pb2_grpc.SIEMServiceServicer):
             events_by_type=events_by_type,
             top_sources=top_sources,
         )
-
-
-# ─────────────────────────────────────────────
-#  Command Store (tracking state C2 commands)
-# ─────────────────────────────────────────────
-
-class CommandStore:
-    """Simpan state commands: blocked IPs, isolated hosts, acked alerts, threshold."""
-
-    def __init__(self):
-        self.blocked_ips:    dict[str, dict] = {}   # ip → {reason, duration, issued_by, ts}
-        self.isolated_hosts: dict[str, dict] = {}   # hostname → {reason, issued_by, ts}
-        self.acked_alerts:   dict[str, dict] = {}   # alert_id → {ack_by, note, ts}
-        self.threshold: int = siem_pb2.SEVERITY_INFO
-        # Broadcast queue untuk command results (dipakai WS server)
-        self._cmd_subscribers: list[asyncio.Queue] = []
-
-    def subscribe_commands(self) -> asyncio.Queue:
-        q: asyncio.Queue = asyncio.Queue(maxsize=100)
-        self._cmd_subscribers.append(q)
-        return q
-
-    def unsubscribe_commands(self, q: asyncio.Queue) -> None:
-        try:
-            self._cmd_subscribers.remove(q)
-        except ValueError:
-            pass
-
-    def _broadcast_cmd(self, payload: dict) -> None:
-        for q in self._cmd_subscribers:
-            try:
-                q.put_nowait(payload)
-            except asyncio.QueueFull:
-                pass
-
-
-cmd_store = CommandStore()
 
 
 # ─────────────────────────────────────────────
@@ -546,11 +572,23 @@ class ControlServicer(siem_pb2_grpc.ControlServiceServicer):
             ts = datetime.now(timezone.utc).isoformat()
             is_done = (i == len(steps) - 1)
 
+            # Logika simulasi respons agen yang lebih realistis
+            detail_msg = f"[{i+1}/{len(steps)}] {step_name} — target: {target}"
+            
+            if is_done:
+                if target == "all-agents":
+                    alive = random.randint(4, 6) # Simulasi agen hidup
+                    dead = random.randint(0, 2)  # Simulasi agen mati
+                    detail_msg = f"[HASIL] Selesai. {alive} Agen merespons (HIDUP), {dead} Agen timeout (MATI)."
+                else:
+                    is_alive = random.choice([True, True, False]) # Simulasi spesifik agen
+                    detail_msg = f"[HASIL] Selesai. Status {target}: {'HIDUP' if is_alive else 'MATI (Timeout)'}."
+
             result = siem_pb2.CommandResult(
                 command_id=cmd_id,
                 status=siem_pb2.CMD_SUCCESS if is_done else siem_pb2.CMD_PENDING,
                 step=step_name,
-                detail=f"[{i+1}/{len(steps)}] {step_name} — target: {target}",
+                detail=detail_msg,
                 timestamp=ts,
                 done=is_done,
             )
@@ -562,6 +600,7 @@ class ControlServicer(siem_pb2_grpc.ControlServiceServicer):
                 "command":    "heartbeat",
                 "command_id": cmd_id,
                 "step":       step_name,
+                "detail":     detail_msg,
                 "step_num":   i + 1,
                 "total_steps":len(steps),
                 "done":       is_done,
@@ -570,8 +609,6 @@ class ControlServicer(siem_pb2_grpc.ControlServiceServicer):
 
             if delay:
                 await asyncio.sleep(delay)
-
-
 
 
 async def serve(host: str = "0.0.0.0", port: int = 50051) -> None:
