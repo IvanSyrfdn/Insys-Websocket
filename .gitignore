@@ -1,0 +1,21 @@
+# Python
+venv/
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+.env
+ 
+# gRPC generated files (di-generate ulang dari proto)
+backend/generated/siem_pb2.py
+backend/generated/siem_pb2_grpc.py
+ 
+# OS
+.DS_Store
+Thumbs.db
+ 
+# Editor
+.vscode/
+.idea/
+*.swp
+ 	

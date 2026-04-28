@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SIEM Dashboard</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+:root {
+  --bg:#0d1117; --bg2:#161b22; --bg3:#21262d; --border:#30363d;
+  --text:#e6edf3; --muted:#8b949e;
+  --critical:#ff4444; --high:#ff8c00; --medium:#e3b341; --low:#3fb950; --info:#58a6ff;
+}
+body { background:var(--bg); color:var(--text); font-family:'Segoe UI',system-ui,sans-serif; font-size:13px; height:100vh; display:grid; grid-template-rows:48px 1fr; overflow:hidden; }
+header { background:var(--bg2); border-bottom:1px solid var(--border); display:flex; align-items:center; padding:0 20px; gap:12px; }
+header h1 { font-size:15px; font-weight:600; }
+header h1 span { color:var(--info); }
+#ws-status { display:flex; align-items:center; gap:6px; font-size:12px; color:var(--muted); }
+#ws-dot { width:8px; height:8px; border-radius:50%; background:var(--muted); transition:background .3s; }
+#ws-dot.connected { background:var(--low); }
+#ws-dot.disconnected { background:var(--critical); }
+#c2-toggle { margin-left:auto; background:var(--bg3); border:1px solid var(--border); color:var(--text); border-radius:6px; padding:5px 12px; cursor:pointer; font-size:12px; font-weight:600; }
+#c2-toggle:hover { background:var(--border); }
+#c2-toggle.active { border-color:var(--medium); color:var(--medium); }
+main { display:grid; grid-template-columns:210px 1fr 290px; overflow:hidden; }
+aside { background:var(--bg2); border-right:1px solid var(--border); padding:14px 12px; display:flex; flex-direction:column; gap:18px; overflow-y:auto; }
+.sidebar-section h3 { font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:.8px; color:var(--muted); margin-bottom:8px; }
+.stat-cards { display:flex; flex-direction:column; gap:5px; }
+.stat-card { background:var(--bg3); border:1px solid var(--border); border-radius:7px; padding:8px 10px; display:flex; align-items:center; gap:8px; }
+.stat-dot { width:9px; height:9px; border-radius:50%; flex-shrink:0; }
+.stat-label { color:var(--muted); font-size:11px; flex:1; }
+.stat-value { font-size:17px; font-weight:700; }
+.sev-critical .stat-dot{background:var(--critical)} .sev-critical .stat-value{color:var(--critical)}
+.sev-high .stat-dot{background:var(--high)} .sev-high .stat-value{color:var(--high)}
+.sev-medium .stat-dot{background:var(--medium)} .sev-medium .stat-value{color:var(--medium)}
+.sev-low .stat-dot{background:var(--low)} .sev-low .stat-value{color:var(--low)}
+.sev-info .stat-dot{background:var(--info)} .sev-info .stat-value{color:var(--info)}
+.filter-group { display:flex; flex-direction:column; gap:5px; }
+.filter-group label { display:flex; align-items:center; gap:7px; cursor:pointer; padding:3px 0; font-size:12px; }
+.filter-group input[type=checkbox] { accent-color:var(--info); }
+select { width:100%; background:var(--bg3); border:1px solid var(--border); color:var(--text); border-radius:6px; padding:6px 8px; font-size:12px; }
+.center-pane { display:flex; flex-direction:column; overflow:hidden; }
+.pane-header { background:var(--bg2); border-bottom:1px solid var(--border); padding:9px 14px; display:flex; align-items:center; gap:10px; }
+.pane-header h2 { font-size:13px; font-weight:600; }
+.badge { background:var(--bg3); border:1px solid var(--border); border-radius:10px; padding:2px 8px; font-size:11px; color:var(--muted); }
+#pause-btn { margin-left:auto; background:var(--bg3); border:1px solid var(--border); color:var(--text); border-radius:6px; padding:4px 10px; cursor:pointer; font-size:12px; }
+#event-feed { flex:1; overflow-y:auto; padding:6px; display:flex; flex-direction:column; gap:3px; }
+.event-row { background:var(--bg2); border:1px solid var(--border); border-left:3px solid var(--muted); border-radius:5px; padding:6px 10px; display:grid; grid-template-columns:76px 56px 86px 80px 1fr; gap:7px; align-items:center; animation:fadeIn .18s ease; cursor:pointer; transition:background .12s; }
+.event-row:hover { background:var(--bg3); }
+@keyframes fadeIn { from{opacity:0;transform:translateY(-3px)} }
+.event-row.sev-SEVERITY_CRITICAL{border-left-color:var(--critical)} .event-row.sev-SEVERITY_HIGH{border-left-color:var(--high)}
+.event-row.sev-SEVERITY_MEDIUM{border-left-color:var(--medium)} .event-row.sev-SEVERITY_LOW{border-left-color:var(--low)} .event-row.sev-SEVERITY_INFO{border-left-color:var(--info)}
+.ev-time{color:var(--muted);font-size:10px;font-family:monospace}
+.ev-sev{font-size:9px;font-weight:700;padding:2px 5px;border-radius:3px;text-align:center}
+.ev-sev.sev-SEVERITY_CRITICAL{background:#ff44441a;color:var(--critical)} .ev-sev.sev-SEVERITY_HIGH{background:#ff8c001a;color:var(--high)}
+.ev-sev.sev-SEVERITY_MEDIUM{background:#e3b3411a;color:var(--medium)} .ev-sev.sev-SEVERITY_LOW{background:#3fb9501a;color:var(--low)} .ev-sev.sev-SEVERITY_INFO{background:#58a6ff1a;color:var(--info)}
+.ev-host{color:var(--muted);font-family:monospace;font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ev-type{color:var(--muted);font-size:10px} .ev-msg{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+.right-pane{border-left:1px solid var(--border);display:flex;flex-direction:column;overflow:hidden}
+.chart-section{padding:10px 12px;border-bottom:1px solid var(--border)}
+.chart-section h3{font-size:11px;color:var(--muted);margin-bottom:8px;font-weight:600;text-transform:uppercase;letter-spacing:.8px}
+.right-header{background:var(--bg2);border-bottom:1px solid var(--border);padding:9px 12px;display:flex;align-items:center;gap:8px}
+.right-header h2{font-size:13px;font-weight:600}
+#alert-list{flex:1;overflow-y:auto;padding:7px;display:flex;flex-direction:column;gap:5px}
+.alert-card{background:var(--bg2);border:1px solid var(--border);border-radius:7px;padding:9px 11px;animation:fadeIn .2s ease;cursor:pointer;transition:background .12s}
+.alert-card:hover{background:var(--bg3)}
+.alert-card.sev-SEVERITY_CRITICAL{border-color:var(--critical)} .alert-card.sev-SEVERITY_HIGH{border-color:var(--high)}
+.alert-header{display:flex;align-items:center;gap:7px;margin-bottom:4px}
+.alert-rule{font-weight:600;font-size:12px;flex:1}
+.alert-time{font-size:10px;color:var(--muted)}
+.alert-desc{font-size:11px;color:var(--muted);line-height:1.5}
+.alert-actions{display:flex;gap:5px;margin-top:7px;flex-wrap:wrap}
+/* C2 Panel */
+.c2-panel{position:fixed;top:48px;right:0;bottom:0;width:370px;background:var(--bg2);border-left:1px solid var(--border);display:flex;flex-direction:column;transform:translateX(100%);transition:transform .25s cubic-bezier(.4,0,.2,1);z-index:40;box-shadow:-8px 0 32px rgba(0,0,0,.4)}
+.c2-panel.open{transform:translateX(0)}
+.c2-header{padding:13px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:10px;background:var(--bg3)}
+.c2-header h2{font-size:13px;font-weight:600;flex:1}
+.c2-close{background:none;border:none;color:var(--muted);font-size:16px;cursor:pointer}
+.c2-close:hover{color:var(--text)}
+.c2-body{flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:10px}
+.c2-section{background:var(--bg3);border:1px solid var(--border);border-radius:8px;padding:11px}
+.c2-section h3{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.8px;color:var(--muted);margin-bottom:9px}
+.c2-form{display:flex;flex-direction:column;gap:6px}
+.c2-row{display:flex;gap:5px;align-items:center}
+.c2-input{flex:1;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;padding:6px 8px;font-size:12px;font-family:monospace}
+.c2-input:focus{outline:none;border-color:var(--info)}
+.c2-input::placeholder{color:var(--muted)}
+.c2-btn{padding:6px 12px;border-radius:5px;border:none;font-size:11px;font-weight:700;cursor:pointer;transition:opacity .15s,transform .1s;letter-spacing:.3px;white-space:nowrap}
+.c2-btn:hover{opacity:.85} .c2-btn:active{transform:scale(.97)}
+.c2-btn.danger{background:var(--critical);color:#fff} .c2-btn.warning{background:var(--high);color:#fff}
+.c2-btn.primary{background:var(--info);color:#fff} .c2-btn.success{background:var(--low);color:#000}
+#hb-progress{display:none;margin-top:8px}
+#hb-bar-wrap{height:5px;background:var(--bg);border-radius:3px;overflow:hidden;margin:5px 0}
+#hb-bar{height:100%;background:var(--info);border-radius:3px;width:0%;transition:width .3s}
+#hb-step{font-size:11px;color:var(--muted)}
+.c2-log-wrap{border-top:1px solid var(--border);padding:10px 12px;flex-shrink:0}
+.c2-log-wrap h3{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.8px;color:var(--muted);margin-bottom:7px}
+#cmd-log{max-height:160px;overflow-y:auto;display:flex;flex-direction:column;gap:3px;font-family:monospace;font-size:11px}
+.cmd-entry{padding:4px 7px;border-radius:4px;border-left:2px solid var(--border);animation:fadeIn .15s ease;line-height:1.5}
+.cmd-entry.success{border-left-color:var(--low);background:#3fb95012}
+.cmd-entry.error{border-left-color:var(--critical);background:#ff444412}
+.cmd-entry.pending{border-left-color:var(--info);background:#58a6ff12}
+.cmd-entry.progress{border-left-color:var(--medium);background:#e3b34112}
+.cmd-time{color:var(--muted);margin-right:5px}
+/* Modal */
+#detail-modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.7);z-index:100;align-items:center;justify-content:center}
+#detail-modal.open{display:flex}
+.modal-box{background:var(--bg2);border:1px solid var(--border);border-radius:11px;padding:20px;width:540px;max-height:78vh;overflow-y:auto}
+.modal-box h3{font-size:14px;margin-bottom:13px}
+.modal-close{float:right;background:none;border:none;color:var(--muted);font-size:18px;cursor:pointer}
+.detail-row{display:flex;gap:10px;padding:6px 0;border-bottom:1px solid var(--border)}
+.detail-key{color:var(--muted);width:120px;flex-shrink:0;font-size:12px}
+.detail-val{font-family:monospace;font-size:12px;word-break:break-all}
+.mini-btn{font-size:10px;padding:3px 8px;border-radius:4px;border:1px solid var(--border);background:var(--bg3);color:var(--text);cursor:pointer}
+.mini-btn:hover{background:var(--border)}
+.mini-btn.acked{border-color:var(--low);color:var(--low);cursor:default}
+::-webkit-scrollbar{width:4px} ::-webkit-scrollbar-track{background:transparent} ::-webkit-scrollbar-thumb{background:var(--border);border-radius:4px}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>⚡ <span>SIEM</span> Dashboard</h1>
+  <div id="ws-status">
+    <div id="ws-dot"></div>
+    <span id="ws-label">Disconnected</span>
+    <span id="client-count" style="color:var(--muted);margin-left:4px"></span>
+  </div>
+  <button id="c2-toggle" onclick="toggleC2()">⚙ Command &amp; Control</button>
+</header>
+
+<main>
+  <aside>
+    <div class="sidebar-section">
+      <h3>Event Count</h3>
+      <div class="stat-cards">
+        <div class="stat-card sev-critical"><div class="stat-dot"></div><div class="stat-label">Critical</div><div class="stat-value" id="cnt-critical">0</div></div>
+        <div class="stat-card sev-high"><div class="stat-dot"></div><div class="stat-label">High</div><div class="stat-value" id="cnt-high">0</div></div>
+        <div class="stat-card sev-medium"><div class="stat-dot"></div><div class="stat-label">Medium</div><div class="stat-value" id="cnt-medium">0</div></div>
+        <div class="stat-card sev-low"><div class="stat-dot"></div><div class="stat-label">Low</div><div class="stat-value" id="cnt-low">0</div></div>
+        <div class="stat-card sev-info"><div class="stat-dot"></div><div class="stat-label">Info</div><div class="stat-value" id="cnt-info">0</div></div>
+      </div>
+    </div>
+    <div class="sidebar-section">
+      <h3>Filter Severity</h3>
+      <select id="sev-filter">
+        <option value="1">INFO dan ke atas</option>
+        <option value="2">LOW dan ke atas</option>
+        <option value="3" selected>MEDIUM dan ke atas</option>
+        <option value="4">HIGH dan ke atas</option>
+        <option value="5">CRITICAL saja</option>
+      </select>
+    </div>
+    <div class="sidebar-section">
+      <h3>Filter Tipe Event</h3>
+      <div class="filter-group" id="type-filters">
+        <label><input type="checkbox" value="EVENT_AUTH" checked> Auth</label>
+        <label><input type="checkbox" value="EVENT_NETWORK" checked> Network</label>
+        <label><input type="checkbox" value="EVENT_FILE_ACCESS" checked> File Access</label>
+        <label><input type="checkbox" value="EVENT_PROCESS" checked> Process</label>
+        <label><input type="checkbox" value="EVENT_SYSTEM" checked> System</label>
+        <label><input type="checkbox" value="EVENT_INTRUSION" checked> Intrusion</label>
+      </div>
+    </div>
+  </aside>
+
+  <div class="center-pane">
+    <div class="pane-header">
+      <h2>Live Event Feed</h2>
+      <span class="badge" id="feed-count">0 events</span>
+      <button id="pause-btn">⏸ Pause</button>
+    </div>
+    <div id="event-feed"></div>
+  </div>
+
+  <div class="right-pane">
+    <div class="chart-section">
+      <h3>Severity Distribution (5m)</h3>
+      <canvas id="sev-chart" height="120"></canvas>
+    </div>
+    <div class="right-header">
+      <h2>🚨 Active Alerts</h2>
+      <span class="badge" id="alert-count">0</span>
+    </div>
+    <div id="alert-list">
+      <div style="color:var(--muted);padding:16px;text-align:center;font-size:12px">Menunggu alert...</div>
+    </div>
+  </div>
+</main>
+
+<!-- Command & Control Panel -->
+<div class="c2-panel" id="c2-panel">
+  <div class="c2-header">
+    <h2>⚙ Command &amp; Control</h2>
+    <button class="c2-close" onclick="toggleC2()">✕</button>
+  </div>
+  <div class="c2-body">
+
+    <div class="c2-section">
+      <h3>🚫 Block IP Address</h3>
+      <div class="c2-form">
+        <div class="c2-row">
+          <input class="c2-input" id="block-ip" placeholder="IP address (mis. 185.220.101.45)">
+        </div>
+        <div class="c2-row">
+          <input class="c2-input" id="block-reason" placeholder="Alasan (opsional)">
+          <input class="c2-input" id="block-dur" placeholder="Detik (0=permanen)" style="max-width:150px">
+        </div>
+        <button class="c2-btn danger" style="width:100%" onclick="cmdBlockIP()">🚫 Block IP → gRPC</button>
+      </div>
+    </div>
+
+    <div class="c2-section">
+      <h3>🔒 Isolate Host</h3>
+      <div class="c2-form">
+        <div class="c2-row">
+          <input class="c2-input" id="iso-host" placeholder="Hostname (mis. web-01)">
+        </div>
+        <div class="c2-row">
+          <input class="c2-input" id="iso-reason" placeholder="Alasan isolasi">
+        </div>
+        <button class="c2-btn warning" style="width:100%" onclick="cmdIsolateHost()">🔒 Isolate → gRPC</button>
+      </div>
+    </div>
+
+    <div class="c2-section">
+      <h3>📊 Set Severity Threshold</h3>
+      <div class="c2-form">
+        <div class="c2-row">
+          <select class="c2-input" id="threshold-sev">
+            <option value="1">INFO (semua log)</option>
+            <option value="2">LOW</option>
+            <option value="3" selected>MEDIUM</option>
+            <option value="4">HIGH</option>
+            <option value="5">CRITICAL saja</option>
+          </select>
+          <input class="c2-input" id="threshold-agent" placeholder="Agent ID (kosong=semua)" style="max-width:150px">
+        </div>
+        <button class="c2-btn primary" style="width:100%" onclick="cmdSetThreshold()">📊 Apply → gRPC</button>
+      </div>
+    </div>
+
+    <div class="c2-section">
+      <h3>💓 Request Agent Heartbeat</h3>
+      <div class="c2-form">
+        <div class="c2-row">
+          <input class="c2-input" id="hb-agent" placeholder="Agent/hostname (kosong=semua)">
+          <button class="c2-btn success" onclick="cmdHeartbeat()">💓 Ping → gRPC</button>
+        </div>
+        <div id="hb-progress">
+          <div id="hb-bar-wrap"><div id="hb-bar"></div></div>
+          <div id="hb-step">Memulai...</div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+  <div class="c2-log-wrap">
+    <h3>📋 Command Log</h3>
+    <div id="cmd-log">
+      <div style="color:var(--muted);font-size:11px;padding:4px">Belum ada command.</div>
+    </div>
+  </div>
+</div>
+
+<!-- Detail Modal -->
+<div id="detail-modal">
+  <div class="modal-box">
+    <button class="modal-close" onclick="closeModal()">✕</button>
+    <h3 id="modal-title">Detail</h3>
+    <div id="modal-body"></div>
+  </div>
+</div>
+
+<script>
+const WS_URL='ws://localhost:8765', MAX_EVENTS=200, MAX_ALERTS=50;
+let ws=null, paused=false, feedCount=0, alertCount=0, reconnectTimer=null;
+const ackedAlerts=new Set();
+
+const sevChart=new Chart(document.getElementById('sev-chart').getContext('2d'),{
+  type:'doughnut',
+  data:{labels:['Critical','High','Medium','Low','Info'],datasets:[{data:[0,0,0,0,0],backgroundColor:['#ff4444','#ff8c00','#e3b341','#3fb950','#58a6ff'],borderWidth:0}]},
+  options:{responsive:true,plugins:{legend:{position:'bottom',labels:{color:'#8b949e',font:{size:10},boxWidth:10}}}}
+});
+
+const SEV_SHORT={SEVERITY_CRITICAL:'CRIT',SEVERITY_HIGH:'HIGH',SEVERITY_MEDIUM:'MED',SEVERITY_LOW:'LOW',SEVERITY_INFO:'INFO'};
+const fmtTime=ts=>new Date(ts).toLocaleTimeString('id-ID',{hour12:false});
+const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+
+function renderEvent(ev) {
+  if(paused) return;
+  const feed=document.getElementById('event-feed');
+  const row=document.createElement('div');
+  row.className=`event-row sev-${ev.severity}`;
+  row.innerHTML=`<span class="ev-time">${fmtTime(ev.timestamp)}</span><span class="ev-sev sev-${ev.severity}">${SEV_SHORT[ev.severity]||ev.severity}</span><span class="ev-host">${esc(ev.source_host)}</span><span class="ev-type">${esc((ev.event_type||'').replace('EVENT_',''))}</span><span class="ev-msg">${esc(ev.message)}</span>`;
+  row.onclick=()=>showEventDetail(ev);
+  feed.insertBefore(row,feed.firstChild);
+  feedCount++;
+  document.getElementById('feed-count').textContent=`${feedCount} events`;
+  while(feed.children.length>MAX_EVENTS) feed.removeChild(feed.lastChild);
+}
+
+function renderAlert(alert) {
+  const list=document.getElementById('alert-list');
+  const ph=list.querySelector('div[style]'); if(ph) ph.remove();
+  const card=document.createElement('div');
+  card.className=`alert-card sev-${alert.severity}`;
+  card.id=`alert-${alert.alert_id}`;
+  const isAcked=ackedAlerts.has(alert.alert_id);
+  card.innerHTML=`
+    <div class="alert-header">
+      <span class="ev-sev sev-${alert.severity}" style="flex-shrink:0">${SEV_SHORT[alert.severity]||alert.severity}</span>
+      <span class="alert-rule">${esc(alert.rule_name)}</span>
+      <span class="alert-time">${fmtTime(alert.timestamp)}</span>
+    </div>
+    <div class="alert-desc">${esc(alert.description)}</div>
+    <div class="alert-actions">
+      <button class="mini-btn${isAcked?' acked':''}" id="ack-btn-${alert.alert_id}"
+        onclick="event.stopPropagation();quickAck('${alert.alert_id}')">
+        ${isAcked?'✓ Acknowledged':'Acknowledge'}
+      </button>
+      ${alert.trigger_event?.source_ip?`<button class="mini-btn" style="color:var(--critical)" onclick="event.stopPropagation();quickBlock('${alert.trigger_event.source_ip}','${alert.rule_name}')">🚫 Block ${esc(alert.trigger_event.source_ip)}</button>`:''}
+    </div>`;
+  card.onclick=()=>showAlertDetail(alert);
+  list.insertBefore(card,list.firstChild);
+  alertCount++;
+  document.getElementById('alert-count').textContent=alertCount;
+  while(list.children.length>MAX_ALERTS) list.removeChild(list.lastChild);
+}
+
+function updateStats(stats) {
+  document.getElementById('cnt-critical').textContent=stats.critical_count;
+  document.getElementById('cnt-high').textContent=stats.high_count;
+  document.getElementById('cnt-medium').textContent=stats.medium_count;
+  document.getElementById('cnt-low').textContent=stats.low_count;
+  document.getElementById('cnt-info').textContent=stats.info_count;
+  sevChart.data.datasets[0].data=[stats.critical_count,stats.high_count,stats.medium_count,stats.low_count,stats.info_count];
+  sevChart.update();
+}
+
+function logCmd(text,cls='pending') {
+  const log=document.getElementById('cmd-log');
+  const ph=log.querySelector('div[style]'); if(ph) ph.remove();
+  const el=document.createElement('div');
+  el.className=`cmd-entry ${cls}`;
+  el.innerHTML=`<span class="cmd-time">${fmtTime(new Date())}</span>${esc(text)}`;
+  log.insertBefore(el,log.firstChild);
+  while(log.children.length>50) log.removeChild(log.lastChild);
+}
+
+function connect() {
+  setStatus('connecting');
+  ws=new WebSocket(WS_URL);
+  ws.onopen=()=>{
+    setStatus('connected'); clearTimeout(reconnectTimer); sendFilter();
+    ws.send(JSON.stringify({action:'get_history',limit:50,min_severity:3}));
+    ws.send(JSON.stringify({action:'get_stats'}));
+  };
+  ws.onmessage=(e)=>{
+    const msg=JSON.parse(e.data);
+    switch(msg.type) {
+      case 'event': renderEvent(msg); break;
+      case 'alert': renderAlert(msg); break;
+      case 'stats': updateStats(msg); break;
+      case 'history': msg.events.forEach(renderEvent); break;
+      case 'cmd_ack':
+        logCmd(`[${msg.action}] ${msg.message}`,msg.status==='CMD_SUCCESS'?'success':'error');
+        if(msg.action==='ack_alert'&&msg.alert_id){
+          ackedAlerts.add(msg.alert_id);
+          const btn=document.getElementById(`ack-btn-${msg.alert_id}`);
+          if(btn){btn.textContent='✓ Acknowledged';btn.classList.add('acked');}
+        }
+        break;
+      case 'cmd_result':
+        logCmd(`[${msg.command}] ${msg.message}`,'success'); break;
+      case 'cmd_progress':
+        if(msg.command==='heartbeat') updateHbProgress(msg);
+        else logCmd(`[${msg.command}] ${msg.step}`,'progress');
+        break;
+      case 'pong':
+        document.getElementById('client-count').textContent=`· ${msg.clients} client`; break;
+    }
+  };
+  ws.onclose=()=>{setStatus('disconnected');reconnectTimer=setTimeout(connect,3000);};
+  ws.onerror=()=>ws.close();
+}
+
+function setStatus(s){
+  document.getElementById('ws-dot').className=s;
+  document.getElementById('ws-label').textContent=s==='connected'?'Connected':s==='connecting'?'Connecting...':'Disconnected — retry 3s';
+}
+
+function sendFilter(){
+  if(!ws||ws.readyState!==WebSocket.OPEN) return;
+  const minSev=parseInt(document.getElementById('sev-filter').value);
+  const types=[...document.querySelectorAll('#type-filters input:checked')].map(cb=>cb.value);
+  ws.send(JSON.stringify({action:'set_filter',min_severity:minSev,types}));
+}
+
+function wsSend(payload){
+  if(!ws||ws.readyState!==WebSocket.OPEN){logCmd('WebSocket tidak terhubung','error');return false;}
+  ws.send(JSON.stringify(payload)); return true;
+}
+
+function toggleC2(){
+  const panel=document.getElementById('c2-panel');
+  const btn=document.getElementById('c2-toggle');
+  panel.classList.toggle('open');
+  btn.classList.toggle('active',panel.classList.contains('open'));
+}
+
+function cmdBlockIP(){
+  const ip=document.getElementById('block-ip').value.trim();
+  const rsn=document.getElementById('block-reason').value.trim();
+  const dur=parseInt(document.getElementById('block-dur').value)||0;
+  if(!ip){logCmd('IP wajib diisi!','error');return;}
+  logCmd(`Mengirim BlockIP(${ip}) → gRPC ControlService...`,'pending');
+  wsSend({action:'block_ip',ip,reason:rsn||'Manual block',duration_s:dur});
+  document.getElementById('block-ip').value='';
+}
+
+function cmdIsolateHost(){
+  const host=document.getElementById('iso-host').value.trim();
+  const rsn=document.getElementById('iso-reason').value.trim();
+  if(!host){logCmd('Hostname wajib diisi!','error');return;}
+  logCmd(`Mengirim IsolateHost(${host}) → gRPC ControlService...`,'pending');
+  wsSend({action:'isolate_host',hostname:host,reason:rsn||'Manual isolasi'});
+  document.getElementById('iso-host').value='';
+}
+
+function cmdSetThreshold(){
+  const sev=parseInt(document.getElementById('threshold-sev').value);
+  const agent=document.getElementById('threshold-agent').value.trim();
+  const label=['','INFO','LOW','MEDIUM','HIGH','CRITICAL'][sev]||sev;
+  logCmd(`Mengirim SetThreshold(${label}) → gRPC ControlService...`,'pending');
+  wsSend({action:'set_threshold',min_severity:sev,agent_id:agent});
+}
+
+function cmdHeartbeat(){
+  const agent=document.getElementById('hb-agent').value.trim();
+  logCmd(`Mengirim RequestHeartbeat(${agent||'all'}) → gRPC ControlService...`,'pending');
+  const prog=document.getElementById('hb-progress');
+  prog.style.display='block';
+  document.getElementById('hb-bar').style.width='0%';
+  document.getElementById('hb-step').textContent='Memulai...';
+  wsSend({action:'heartbeat',agent_id:agent});
+}
+
+function updateHbProgress(msg){
+  const pct=Math.round((msg.step_num/msg.total_steps)*100);
+  document.getElementById('hb-bar').style.width=pct+'%';
+  document.getElementById('hb-step').textContent=msg.step;
+  logCmd(`[heartbeat] ${msg.detail}`,msg.done?'success':'progress');
+  if(msg.done) setTimeout(()=>document.getElementById('hb-progress').style.display='none',2000);
+}
+
+function quickAck(alertId){
+  if(ackedAlerts.has(alertId)) return;
+  logCmd(`Acknowledge alert ${alertId.slice(0,8)}... → gRPC ControlService`,'pending');
+  wsSend({action:'ack_alert',alert_id:alertId,note:'Quick ack dari dashboard'});
+}
+
+function quickBlock(ip,reason){
+  logCmd(`Quick BlockIP(${ip}) → gRPC ControlService...`,'pending');
+  wsSend({action:'block_ip',ip,reason:`Auto-block dari alert: ${reason}`,duration_s:3600});
+  document.getElementById('block-ip').value=ip;
+  document.getElementById('block-reason').value=`Alert: ${reason}`;
+}
+
+function showEventDetail(ev){
+  document.getElementById('modal-title').textContent='Event Detail';
+  renderModal([['Event ID',ev.event_id],['Timestamp',ev.timestamp],['Host',ev.source_host],['Service',ev.source_service],['Type',ev.event_type],['Severity',ev.severity],['User',ev.user||'-'],['Source IP',ev.source_ip||'-'],['Dest IP',ev.destination_ip||'-'],['Dest Port',ev.destination_port||'-'],['Message',ev.message]]);
+}
+
+function showAlertDetail(alert){
+  document.getElementById('modal-title').textContent='🚨 Alert Detail';
+  renderModal([['Alert ID',alert.alert_id],['Rule',alert.rule_name],['Severity',alert.severity],['Timestamp',alert.timestamp],['Description',alert.description],['Source Host',alert.trigger_event?.source_host||'-'],['Source IP',alert.trigger_event?.source_ip||'-'],['Message',alert.trigger_event?.message||'-'],['Status',ackedAlerts.has(alert.alert_id)?'Acknowledged ✓':'Open']]);
+}
+
+function renderModal(fields){
+  document.getElementById('modal-body').innerHTML=fields.map(([k,v])=>`<div class="detail-row"><span class="detail-key">${k}</span><span class="detail-val">${esc(String(v))}</span></div>`).join('');
+  document.getElementById('detail-modal').classList.add('open');
+}
+
+function closeModal(){document.getElementById('detail-modal').classList.remove('open');}
+document.getElementById('detail-modal').addEventListener('click',e=>{if(e.target===e.currentTarget)closeModal();});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeModal();});
+document.getElementById('sev-filter').addEventListener('change',sendFilter);
+document.querySelectorAll('#type-filters input').forEach(cb=>cb.addEventListener('change',sendFilter));
+document.getElementById('pause-btn').addEventListener('click',()=>{paused=!paused;document.getElementById('pause-btn').textContent=paused?'▶ Resume':'⏸ Pause';});
+setInterval(()=>{if(ws&&ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({action:'ping'}));},30000);
+connect();
+</script>
+</body>
+</html>

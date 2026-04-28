@@ -1,0 +1,211 @@
+syntax = "proto3";
+
+package siem;
+
+// ─────────────────────────────────────────────
+//  Enums
+// ─────────────────────────────────────────────
+
+enum Severity {
+  SEVERITY_UNKNOWN  = 0;
+  SEVERITY_INFO     = 1;
+  SEVERITY_LOW      = 2;
+  SEVERITY_MEDIUM   = 3;
+  SEVERITY_HIGH     = 4;
+  SEVERITY_CRITICAL = 5;
+}
+
+enum EventType {
+  EVENT_UNKNOWN         = 0;
+  EVENT_AUTH            = 1;   // login, logout, sudo
+  EVENT_NETWORK         = 2;   // connection, port scan
+  EVENT_FILE_ACCESS     = 3;   // file read/write/delete
+  EVENT_PROCESS         = 4;   // process start/stop
+  EVENT_SYSTEM          = 5;   // syslog, kernel messages
+  EVENT_INTRUSION       = 6;   // IDS/IPS alerts
+}
+
+// ─────────────────────────────────────────────
+//  Core Messages
+// ─────────────────────────────────────────────
+
+// LogEvent: satu baris log yang dikirim agent ke server
+message LogEvent {
+  string    event_id        = 1;   // UUID unik per event
+  string    source_host     = 2;   // hostname / IP asal
+  string    source_service  = 3;   // nama service (sshd, nginx, kernel)
+  EventType event_type      = 4;
+  Severity  severity        = 5;
+  string    message         = 6;   // raw log message
+  string    timestamp       = 7;   // ISO 8601
+  string    user            = 8;   // username jika relevan
+  string    source_ip       = 9;   // IP sumber aktivitas
+  string    destination_ip  = 10;  // IP tujuan (untuk network events)
+  int32     destination_port= 11;
+  map<string, string> extra = 12;  // metadata tambahan (key-value bebas)
+}
+
+// Respons dari server ke agent setelah menerima event
+message CollectResponse {
+  bool   accepted   = 1;
+  string message    = 2;   // "OK" atau pesan error
+}
+
+// Alert yang di-generate dari event mencurigakan
+message Alert {
+  string    alert_id     = 1;
+  string    rule_name    = 2;   // nama rule yang trigger
+  Severity  severity     = 5;
+  string    description  = 6;
+  string    timestamp    = 7;
+  LogEvent  trigger_event= 8;   // event yang memicu alert
+}
+
+// Request saat dashboard ingin subscribe stream
+message SubscribeRequest {
+  string  client_id         = 1;
+  Severity min_severity     = 2;   // filter: hanya terima >= level ini
+  repeated EventType types  = 3;   // filter: hanya event type tertentu (kosong = semua)
+}
+
+// Query untuk mengambil log historis
+message QueryRequest {
+  string   from_timestamp = 1;
+  string   to_timestamp   = 2;
+  Severity min_severity   = 3;
+  int32    limit          = 4;
+  string   source_host    = 5;   // filter opsional
+}
+
+message QueryResponse {
+  repeated LogEvent events = 1;
+  int32             total  = 2;
+}
+
+// Stats ringkasan untuk dashboard
+message StatsRequest {
+  string window = 1;   // "1m", "5m", "1h", "24h"
+}
+
+message StatsResponse {
+  int64 total_events      = 1;
+  int64 critical_count    = 2;
+  int64 high_count        = 3;
+  int64 medium_count      = 4;
+  int64 low_count         = 5;
+  int64 info_count        = 6;
+  map<string, int64> events_by_type = 7;  // EventType name -> count
+  map<string, int64> top_sources    = 8;  // hostname -> count
+}
+
+// ─────────────────────────────────────────────
+//  Command & Control Messages
+// ─────────────────────────────────────────────
+
+enum CommandStatus {
+  CMD_PENDING  = 0;
+  CMD_SUCCESS  = 1;
+  CMD_FAILED   = 2;
+  CMD_REJECTED = 3;
+}
+
+// Blokir IP dari menerima/mengirim traffic
+message BlockIPRequest {
+  string ip          = 1;
+  string reason      = 2;
+  int32  duration_s  = 3;   // 0 = permanen
+  string issued_by   = 4;   // user/client_id yang issue command
+}
+
+// Acknowledge (tutup) sebuah alert
+message AckAlertRequest {
+  string alert_id  = 1;
+  string ack_by    = 2;
+  string note      = 3;
+}
+
+// Minta agent kirim heartbeat / status
+message HeartbeatRequest {
+  string agent_id  = 1;   // hostname target, kosong = broadcast semua
+}
+
+// Update threshold severity untuk filtering agent
+message SetThresholdRequest {
+  string   agent_id     = 1;   // kosong = semua agent
+  Severity min_severity = 2;
+}
+
+// Isolasi host dari network (simulasi)
+message IsolateHostRequest {
+  string hostname  = 1;
+  string reason    = 2;
+  string issued_by = 3;
+}
+
+// Generic command response
+message CommandResponse {
+  CommandStatus status     = 1;
+  string        command_id = 2;   // UUID untuk tracking
+  string        message    = 3;
+  string        timestamp  = 4;
+  map<string, string> data = 5;   // payload tambahan
+}
+
+// Stream command result (untuk long-running commands)
+message CommandResult {
+  string        command_id = 1;
+  CommandStatus status     = 2;
+  string        step       = 3;   // nama langkah saat ini
+  string        detail     = 4;
+  string        timestamp  = 5;
+  bool          done       = 6;   // true = stream selesai
+}
+
+// ─────────────────────────────────────────────
+//  Service Definitions
+// ─────────────────────────────────────────────
+
+// LogCollector: dipakai oleh agent untuk kirim log ke server
+service LogCollector {
+  // Kirim satu event, dapat satu respons
+  rpc SendEvent(LogEvent) returns (CollectResponse);
+
+  // Agent stream banyak event sekaligus (client-side streaming)
+  rpc StreamEvents(stream LogEvent) returns (CollectResponse);
+
+  // Bidirectional: agent kirim events, server kirim CollectResponse per event
+  rpc BidirectionalStream(stream LogEvent) returns (stream CollectResponse);
+}
+
+// ControlService: menerima command dari dashboard, eksekusi aksi di backend
+service ControlService {
+  // Blokir IP (Unary)
+  rpc BlockIP(BlockIPRequest) returns (CommandResponse);
+
+  // Acknowledge alert (Unary)
+  rpc AckAlert(AckAlertRequest) returns (CommandResponse);
+
+  // Isolasi host (Unary)
+  rpc IsolateHost(IsolateHostRequest) returns (CommandResponse);
+
+  // Update severity threshold semua/sebagian agent (Unary)
+  rpc SetThreshold(SetThresholdRequest) returns (CommandResponse);
+
+  // Heartbeat check ke agent — server streaming progress steps
+  rpc RequestHeartbeat(HeartbeatRequest) returns (stream CommandResult);
+}
+
+// SIEMService: dipakai oleh backend/dashboard untuk query dan subscribe
+service SIEMService {
+  // Subscribe ke real-time stream (server-side streaming)
+  rpc Subscribe(SubscribeRequest) returns (stream LogEvent);
+
+  // Subscribe ke real-time alerts
+  rpc SubscribeAlerts(SubscribeRequest) returns (stream Alert);
+
+  // Query log historis
+  rpc QueryLogs(QueryRequest) returns (QueryResponse);
+
+  // Ambil statistik ringkasan
+  rpc GetStats(StatsRequest) returns (StatsResponse);
+}
